@@ -5,6 +5,7 @@
  *
  * 依赖（不进插件产物）：
  *   D:\大肥鱼工作区\dsh-plugins\patches\render-harness 里的 react@19 / react-dom@19 / jsdom
+ *   跑别的机器上的副本时可以用 DSH_RENDER_HARNESS 指到自己的目录。
  */
 'use strict'
 
@@ -14,7 +15,7 @@ const vm = require('node:vm')
 const assert = require('node:assert')
 const { createRequire } = require('node:module')
 
-const HARNESS = 'D:/大肥鱼工作区/dsh-plugins/patches/render-harness'
+const HARNESS = process.env.DSH_RENDER_HARNESS || 'D:/大肥鱼工作区/dsh-plugins/patches/render-harness'
 const harnessRequire = createRequire(path.join(HARNESS, 'package.json'))
 const { JSDOM } = harnessRequire('jsdom')
 const React = harnessRequire('react')
@@ -182,6 +183,38 @@ async function main() {
   assert.ok(hideTag, '应当注入隐藏侧线会话的样式')
   assert.ok(hideTag.textContent.includes('[data-row-key="session:session-side-1"]'), `应当隐藏侧线会话行，实际：${JSON.stringify(hideTag.textContent)}`)
 
+  /* ---- 场景三点五：「留在列表」——点一下放出来，左栏不再藏这一行 ---- */
+  const releaseCalls = []
+  globalThis.fetch = async (url, init) => {
+    const target = String(url)
+    if (target.includes('/dsh-ask-aside/api/release')) {
+      releaseCalls.push({ url: target, body: JSON.parse(init.body) })
+      return {
+        ok: true,
+        json: async () => ({
+          ok: true,
+          map: { 'session-1': { side: 'session-side-1', strategy: 'inherit', at: Date.now(), released: ['session-side-1'] } }
+        })
+      }
+    }
+    return { ok: true, json: async () => ({ ok: true, map: { 'session-1': { side: 'session-side-1', strategy: 'inherit', at: Date.now() } } }) }
+  }
+  await settle(60)
+  const headerButtons = () => Array.from(container2.querySelectorAll('.daa-head button'))
+  const releaseButton = headerButtons().find((node) => (node.textContent || '').includes('留在列表'))
+  assert.ok(releaseButton, `有旁支时应当有「留在列表」按钮，实际：${JSON.stringify(headerButtons().map((node) => node.textContent))}`)
+  assert.strictEqual(releaseButton.disabled, false, '未释放时按钮应当可点')
+  releaseButton.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  await settle(150)
+  assert.strictEqual(releaseCalls.length, 1, '点击应当调一次释放接口')
+  assert.strictEqual(releaseCalls[0].url, '/dsh-ask-aside/api/release')
+  assert.deepStrictEqual(releaseCalls[0].body, { parent: 'session-1', side: 'session-side-1' })
+  const hideAfter = window.document.getElementById('daa-hide')
+  assert.ok(!hideAfter.textContent.includes('session-side-1'), `释放后不该再隐藏该行，实际：${JSON.stringify(hideAfter.textContent)}`)
+  const releasedButton = headerButtons().find((node) => (node.textContent || '').includes('已留在列表'))
+  assert.ok(releasedButton, '释放后按钮应显示「已留在列表」')
+  assert.strictEqual(releasedButton.disabled, true, '已释放的按钮应当禁用（幂等，不再重复请求）')
+
   root2.unmount()
 
   /* ---- 场景四：附件入口 + 上传契约（图片走 uploadImage，文件走 upload） ---- */
@@ -307,7 +340,7 @@ async function main() {
   root4.unmount()
   stubMap({})
 
-  console.log('RENDER TEST OK — 面板挂载、空态、侧栏直接问、浮层静默、旁支复用、附件入口与上传契约、主输入框入口、任务进度带 全部通过')
+  console.log('RENDER TEST OK — 面板挂载、空态、侧栏直接问、浮层静默、旁支复用、留在列表、附件入口与上传契约、主输入框入口、任务进度带 全部通过')
 
   root.unmount()
   dom.window.close()

@@ -277,6 +277,35 @@ function ev(type, seq, data) { return { type, seq, data } }
   assert.strictEqual(calls, 1)
 }
 
+/* ---------------- 「留在列表」：隐藏规则 / 映射 / store ---------------- */
+
+{
+  // 默认：当前侧线 + 退休的都从左侧列表藏掉
+  assert.deepStrictEqual(Array.from(test.sideIdsOf({ side: 's1', retired: ['s2', 's3'] })), ['s1', 's2', 's3'])
+  // 释放过的 id 不再藏（它仍留在映射里，面板照旧接着它聊）
+  assert.deepStrictEqual(Array.from(test.sideIdsOf({ side: 's1', retired: ['s2'], released: ['s1'] })), ['s2'])
+  assert.deepStrictEqual(Array.from(test.sideIdsOf({ side: 's1', retired: ['s2'], released: ['s2'] })), ['s1'])
+  // 脏数据不炸：没有 released 字段、released 不是数组、entry 是 null
+  assert.deepStrictEqual(Array.from(test.sideIdsOf({ side: 's1', released: 'bad' })), ['s1'])
+  assert.deepStrictEqual(Array.from(test.sideIdsOf(null)), [])
+  assert.deepStrictEqual(Array.from(test.releasedIdsOf({ released: ['a', '', 3] })), ['a'])
+  // markReleased 幂等，且不动别的字段
+  const entry = { side: 's1', strategy: 'inherit', at: 1, retired: ['s0'] }
+  const marked = test.markReleased(entry, 's1')
+  assert.deepStrictEqual(Array.from(marked.released), ['s1'])
+  assert.deepStrictEqual(Array.from(marked.retired), ['s0'])
+  assert.strictEqual(test.markReleased(marked, 's1'), marked, '重复释放应当幂等')
+  assert.strictEqual(test.markReleased(null, 's1'), null, '没有映射时不该凭空造条目')
+  // store 记住释放状态；换会话（reset）后清掉
+  const store = test.createStore()
+  store.beginAsk('session-a', null)
+  assert.strictEqual(store.get().sideReleased, false)
+  store.patch({ sideSessionId: 'session-b', sideReleased: true })
+  assert.strictEqual(store.get().sideReleased, true)
+  store.reset('session-c')
+  assert.strictEqual(store.get().sideReleased, false)
+}
+
 /* ---------------- 任务进度 ---------------- */
 
 {

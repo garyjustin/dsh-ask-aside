@@ -11,6 +11,9 @@
  *   GET  /dsh-ask-aside/api/status        插件状态
  *   GET  /dsh-ask-aside/api/map           读取映射
  *   POST /dsh-ask-aside/api/map           写入一条映射 { parent, side, strategy, retired? }
+ *   POST /dsh-ask-aside/api/release       把侧线「留在列表」{ parent, side }：
+ *                                         记进映射的 released，宿主不再生成隐藏它的 CSS；
+ *                                         返回完整映射，客户端照它对齐。
  *   GET  /dsh-ask-aside/api/progress?session=<id>
  *                                         读 $DSH_HOME/dsh-progress.json（agent 上报的任务进度），
  *                                         按会话过滤并丢掉过期数据。面板顶部的进度条带用它；
@@ -59,11 +62,16 @@ function readMap() {
       const retired = Array.isArray(value.retired)
         ? value.retired.filter((id) => typeof id === 'string' && id !== '')
         : []
+      // 用户点过「留在列表」的侧线：这些 id 不再算进隐藏规则。
+      const released = Array.isArray(value.released)
+        ? value.released.filter((id) => typeof id === 'string' && id !== '')
+        : []
       map[parent] = {
         side,
         strategy: value.strategy === 'quote' ? 'quote' : 'inherit',
         at: typeof value.at === 'number' ? value.at : 0,
-        ...(retired.length > 0 ? { retired } : {})
+        ...(retired.length > 0 ? { retired } : {}),
+        ...(released.length > 0 ? { released } : {})
       }
     }
     return map
@@ -261,14 +269,46 @@ export function apply(ctx) {
           const retired = new Set(previous && Array.isArray(previous.retired) ? previous.retired : [])
           if (previous && previous.side !== side) retired.add(previous.side)
           retired.delete(side)
+          // 换侧线不撤销用户点过的「留在列表」：那是对某条会话的决定，不是当前侧线的属性。
+          const released = new Set(previous && Array.isArray(previous.released) ? previous.released : [])
           map[parent] = {
             side,
             strategy: payload.strategy === 'quote' ? 'quote' : 'inherit',
             at: Date.now(),
-            ...(retired.size > 0 ? { retired: Array.from(retired) } : {})
+            ...(retired.size > 0 ? { retired: Array.from(retired) } : {}),
+            ...(released.size > 0 ? { released: Array.from(released) } : {})
           }
           writeMap(map)
           send(res, 200, { ok: true, entry: map[parent] })
+          return
+        }
+
+        if (url.pathname === `${ROUTE}/release` && method === 'POST') {
+          const raw = await readBody(req)
+          let payload
+          try {
+            payload = JSON.parse(raw === '' ? '{}' : raw)
+          } catch {
+            send(res, 400, { ok: false, error: 'bad-json' })
+            return
+          }
+          const parent = payload && typeof payload.parent === 'string' ? payload.parent : ''
+          const side = payload && typeof payload.side === 'string' ? payload.side : ''
+          if (parent === '' || side === '') {
+            send(res, 400, { ok: false, error: 'parent-and-side-required' })
+            return
+          }
+          const map = readMap()
+          const entry = map[parent]
+          // 没有映射说明这条侧线本来就没被藏（比如映射被删过），直接回成功即可。
+          if (entry !== undefined) {
+            const released = new Set(Array.isArray(entry.released) ? entry.released : [])
+            released.add(side)
+            entry.released = Array.from(released)
+            map[parent] = entry
+            writeMap(map)
+          }
+          send(res, 200, { ok: true, map })
           return
         }
 
